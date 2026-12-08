@@ -1,0 +1,16 @@
+[package]
+name = "cnv-bichat-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.23.1"
+clap = { version = "4.6.10", features = ["derive"] }
+duckdb = "1.20001.0"
+image = "0.25.10"
+minijinja = "3.1.0"
+plotters = "0.3.7"
+rust_xlsxwriter = "0.105.0"
+serde = "1.0.229"
+zip = "9.9.0"
