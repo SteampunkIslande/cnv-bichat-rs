@@ -57,16 +57,6 @@ impl NewRef {
                 self.output_file
             );
         }
-
-        if args.workdir.exists() {
-            eprintln!(
-                "Output directory {:?} already exists. Skipping analysis.",
-                args.workdir
-            );
-            std::process::exit(1);
-        }
-        fs::create_dir_all(&args.workdir)?;
-
         generate_new_ref(conn, &self.output_file)?;
 
         Ok(())
@@ -84,7 +74,7 @@ impl CNVRun {
         }
         fs::create_dir_all(&args.workdir)?;
 
-        let (zip_files, bed_files): (Vec<PathBuf>, Vec<PathBuf>) = args
+        let (zip_files, bed_files): (Vec<PathBuf>, Vec<PathBuf>) = self
             .input_files
             .iter()
             .cloned()
@@ -93,11 +83,25 @@ impl CNVRun {
         for zip_path in &zip_files {
             let extracted_dir = args.workdir.join("extracted");
             let extracted_beds = extract_amplicon_files_from_zip(zip_path, &extracted_dir)?;
-            cnv_call(&extracted_beds, &args, &self.reference_coverage_bed, conn)?;
+            cnv_call(
+                &extracted_beds,
+                &args,
+                &self.reference_coverage_bed,
+                self.deletion_threshold,
+                self.duplication_threshold,
+                conn,
+            )?;
         }
 
         if !bed_files.is_empty() {
-            cnv_call(&bed_files, &args, &self.reference_coverage_bed, conn)?;
+            cnv_call(
+                &bed_files,
+                &args,
+                &self.reference_coverage_bed,
+                self.deletion_threshold,
+                self.duplication_threshold,
+                conn,
+            )?;
         }
         Ok(())
     }
@@ -111,6 +115,10 @@ pub enum Commands {
 
 #[derive(Parser)]
 pub struct GlobalArgs {
+    /// Dossier de travail
+    #[arg(long, required = true)]
+    workdir: PathBuf,
+
     /// Fichier BED du design du panel (colonnes: contig_id, GENE, region_id)
     #[arg(long, required = true)]
     design_bed: PathBuf,
@@ -263,6 +271,8 @@ fn cnv_call(
     input_beds: &[PathBuf],
     args: &GlobalArgs,
     reference_bed: &Path,
+    deletion_threshold: f64,
+    duplication_threshold: f64,
     conn: &Connection,
 ) -> Result<()> {
     prepare_normalize_table(input_beds, &args.design_bed, &args.workdir, conn)?;
@@ -315,15 +325,15 @@ fn cnv_call(
         &conn,
         "final_amplicon_ratio_table",
         &args.workdir.join("amplicon_ratio.xlsx"),
-        args.deletion_threshold,
-        args.duplication_threshold,
+        deletion_threshold,
+        duplication_threshold,
     )?;
     export_table_to_excel(
         &conn,
         "final_gene_ratio_table",
         &args.workdir.join("gene_ratio.xlsx"),
-        args.deletion_threshold,
-        args.duplication_threshold,
+        deletion_threshold,
+        duplication_threshold,
     )?;
 
     // 5. Rapports HTML avec graphiques embarqués
@@ -332,8 +342,8 @@ fn cnv_call(
         "final_amplicon_ratio_table",
         "region_id",
         &args.workdir.join("cnv_amplicons_report.html"),
-        args.deletion_threshold,
-        args.duplication_threshold,
+        deletion_threshold,
+        duplication_threshold,
         "Amplicon",
         false,
     )?;
@@ -342,8 +352,8 @@ fn cnv_call(
         "final_gene_ratio_table",
         "GENE",
         &args.workdir.join("cnv_genes_report.html"),
-        args.deletion_threshold,
-        args.duplication_threshold,
+        deletion_threshold,
+        duplication_threshold,
         "Gene",
         true,
     )?;
