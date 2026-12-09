@@ -3,20 +3,31 @@ use std::fs::{self, File};
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use clap::Parser;
-use duckdb::{types::ValueRef, Connection};
+use anyhow::{Context, Result, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use clap::{Parser, Subcommand};
+use duckdb::{Connection, types::ValueRef};
 use image::{ImageFormat, RgbImage};
 use minijinja::Environment;
 use plotters::prelude::*;
-use rust_xlsxwriter::{Color, Format, Workbook};
+use plotters::style::Color;
+use rust_xlsxwriter::{Color as XLColor, Format, Workbook};
 use serde::Serialize;
 use zip::ZipArchive;
 
-#[derive(Parser, Debug)]
-#[command(about = "Détection de CNV par profondeur d'amplicons")]
-struct Args {
+#[derive(Debug, Parser)]
+pub struct NewRef {
+    /// Archive .zip Genexus ou fichier de couverture (.bed / .tsv)
+    #[arg(required = true)]
+    input_file: PathBuf,
+
+    /// Fichier .bed de référence à créer
+    #[arg(long, default_value = ".")]
+    output_file: PathBuf,
+}
+
+#[derive(Debug, Parser)]
+pub struct CNVRun {
     /// Archive(s) .zip Genexus ou liste de fichiers de couverture (.bed / .tsv)
     #[arg(required = true, num_args = 1..)]
     input_files: Vec<PathBuf>,
@@ -29,21 +40,101 @@ struct Args {
     #[arg(long, default_value_t = 0.5)]
     deletion_threshold: f64,
 
-    /// Répertoire de travail et de sortie
-    #[arg(long, default_value = ".")]
-    workdir: PathBuf,
+    /// Fichier BED de couverture de référence (témoin sans CNV)
+    #[arg(long, required = true)]
+    reference_coverage_bed: PathBuf,
+}
 
+impl NewRef {
+    pub fn run(self, args: GlobalArgs, conn: &Connection) -> Result<()> {
+        if !args.design_bed.exists() {
+            bail!("Design BED introuvable : {:?}", args.design_bed);
+        }
+
+        if self.output_file.exists() {
+            bail!(
+                "Le fichier de référence existe déjà : {:?}",
+                self.output_file
+            );
+        }
+
+        if args.workdir.exists() {
+            eprintln!(
+                "Output directory {:?} already exists. Skipping analysis.",
+                args.workdir
+            );
+            std::process::exit(1);
+        }
+        fs::create_dir_all(&args.workdir)?;
+
+        generate_new_ref(conn, &self.output_file)?;
+
+        Ok(())
+    }
+}
+
+impl CNVRun {
+    pub fn run(self, args: GlobalArgs, conn: &Connection) -> Result<()> {
+        if args.workdir.exists() {
+            eprintln!(
+                "Output directory {:?} already exists. Skipping analysis.",
+                args.workdir
+            );
+            std::process::exit(1);
+        }
+        fs::create_dir_all(&args.workdir)?;
+
+        let (zip_files, bed_files): (Vec<PathBuf>, Vec<PathBuf>) = args
+            .input_files
+            .iter()
+            .cloned()
+            .partition(|p| p.extension().and_then(|s| s.to_str()) == Some("zip"));
+
+        for zip_path in &zip_files {
+            let extracted_dir = args.workdir.join("extracted");
+            let extracted_beds = extract_amplicon_files_from_zip(zip_path, &extracted_dir)?;
+            cnv_call(&extracted_beds, &args, &self.reference_coverage_bed, conn)?;
+        }
+
+        if !bed_files.is_empty() {
+            cnv_call(&bed_files, &args, &self.reference_coverage_bed, conn)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Commands {
+    NewRef(NewRef),
+    CNVRun(CNVRun),
+}
+
+#[derive(Parser)]
+pub struct GlobalArgs {
     /// Fichier BED du design du panel (colonnes: contig_id, GENE, region_id)
     #[arg(long, required = true)]
     design_bed: PathBuf,
+}
 
-    /// Fichier BED de couverture de référence (lu ou créé si --is-reference-run)
-    #[arg(long, required = true)]
-    reference_coverage_bed: PathBuf,
+#[derive(Parser)]
+#[command(about = "Détection de CNV par profondeur d'amplicons")]
+pub struct Cli {
+    #[command(flatten)]
+    args: GlobalArgs,
+    #[command(subcommand)]
+    command: Commands,
+}
 
-    /// Génère le fichier BED de référence au lieu de calculer les ratios CNV
-    #[arg(long, default_value_t = false)]
-    is_reference_run: bool,
+impl Cli {
+    fn run(self) -> Result<()> {
+        let Cli { args, command } = self;
+        let conn = Connection::open_in_memory()?;
+        match command {
+            Commands::NewRef(cmd) => cmd.run(args, &conn)?,
+            Commands::CNVRun(cmd) => cmd.run(args, &conn)?,
+        };
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -59,53 +150,8 @@ struct SampleReport {
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
-    run(&args)
-}
-
-fn run(args: &Args) -> Result<()> {
-    if !args.design_bed.exists() {
-        bail!("Design BED introuvable : {:?}", args.design_bed);
-    }
-
-    if args.is_reference_run && args.reference_coverage_bed.exists() {
-        bail!(
-            "Le fichier de référence existe déjà : {:?}",
-            args.reference_coverage_bed
-        );
-    } else if !args.is_reference_run && !args.reference_coverage_bed.exists() {
-        bail!(
-            "Fichier de référence introuvable : {:?}",
-            args.reference_coverage_bed
-        );
-    }
-
-    if args.workdir.exists() {
-        eprintln!(
-            "Output directory {:?} already exists. Skipping analysis.",
-            args.workdir
-        );
-        std::process::exit(1);
-    }
-    fs::create_dir_all(&args.workdir)?;
-
-    let (zip_files, bed_files): (Vec<PathBuf>, Vec<PathBuf>) = args
-        .input_files
-        .iter()
-        .cloned()
-        .partition(|p| p.extension().and_then(|s| s.to_str()) == Some("zip"));
-
-    for zip_path in &zip_files {
-        let extracted_dir = args.workdir.join("extracted");
-        let extracted_beds = extract_amplicon_files_from_zip(zip_path, &extracted_dir)?;
-        cnv_call(&extracted_beds, args)?;
-    }
-
-    if !bed_files.is_empty() {
-        cnv_call(&bed_files, args)?;
-    }
-
-    Ok(())
+    let cli = Cli::parse();
+    cli.run()
 }
 
 /// Extrait `<sample_name>/*.amplicon.cov.xls` vers `<workdir>/<sample_name>.bed`
@@ -144,10 +190,12 @@ fn extract_amplicon_files_from_zip(input_zip: &Path, workdir: &Path) -> Result<V
     Ok(written_files)
 }
 
-/// Pipeline analytique DuckDB : normalisation, pivots, exports Excel et rapports HTML
-fn cnv_call(input_beds: &[PathBuf], args: &Args) -> Result<()> {
-    let conn = Connection::open_in_memory()?;
-
+fn prepare_normalize_table(
+    input_beds: &[PathBuf],
+    design_bed: &Path,
+    workdir: &Path,
+    conn: &Connection,
+) -> Result<()> {
     let bed_list_sql = input_beds
         .iter()
         .map(|p| format!("'{}'", p.display()))
@@ -187,15 +235,16 @@ fn cnv_call(input_beds: &[PathBuf], args: &Args) -> Result<()> {
         FROM cov_table cov
         JOIN total_read_counts tot ON cov.sample_name = tot.sample_name;
         "#,
-        design = args.design_bed.display(),
+        design = design_bed.display(),
         beds = bed_list_sql,
-        workdir = args.workdir.display(),
+        workdir = workdir.display(),
     ))?;
+    Ok(())
+}
 
-    // 2. Scénario création de référence
-    if args.is_reference_run {
-        conn.execute_batch(&format!(
-            r#"
+fn generate_new_ref(conn: &Connection, output_path: &Path) -> Result<()> {
+    conn.execute_batch(&format!(
+        r#"
             COPY (
                 SELECT d.region_id, avg(n.normalized_depth) AS avg_normalized_depth
                 FROM normalized_depth_table n
@@ -204,10 +253,19 @@ fn cnv_call(input_beds: &[PathBuf], args: &Args) -> Result<()> {
                 ORDER BY d.index
             ) TO '{ref_out}' (DELIMITER '\t');
             "#,
-            ref_out = args.reference_coverage_bed.display(),
-        ))?;
-        return Ok(());
-    }
+        ref_out = output_path.display(),
+    ))?;
+    return Ok(());
+}
+
+/// Pipeline analytique DuckDB : normalisation, pivots, exports Excel et rapports HTML
+fn cnv_call(
+    input_beds: &[PathBuf],
+    args: &GlobalArgs,
+    reference_bed: &Path,
+    conn: &Connection,
+) -> Result<()> {
+    prepare_normalize_table(input_beds, &args.design_bed, &args.workdir, conn)?;
 
     // 3. Scénario détection de CNV (calcul des ratios et tables pivotées)
     conn.execute_batch(&format!(
@@ -249,7 +307,7 @@ fn cnv_call(input_beds: &[PathBuf], args: &Args) -> Result<()> {
             GROUP BY (GENE, contig_id)
         ) ORDER BY index;
         "#,
-        ref_in = args.reference_coverage_bed.display(),
+        ref_in = reference_bed.display(),
     ))?;
 
     // 4. Exports Excel
@@ -314,8 +372,8 @@ fn export_table_to_excel(
     let worksheet = workbook.add_worksheet();
 
     let bold_fmt = Format::new().set_bold();
-    let red_fmt = Format::new().set_font_color(Color::Red);
-    let blue_fmt = Format::new().set_font_color(Color::Blue);
+    let red_fmt = Format::new().set_font_color(XLColor::Red);
+    let blue_fmt = Format::new().set_font_color(XLColor::Blue);
 
     for (j, col) in col_names.iter().enumerate() {
         worksheet.write_string_with_format(0, j as u16, col, &bold_fmt)?;
@@ -418,11 +476,13 @@ fn write_cnv_report(
         );
     }
 
-    // Gabarit HTML embarqué à la compilation (remplace html_report_template.py)
+    // Template HTML embarqué à la compilation
     let html_template = include_str!("../templates/report.html.j2");
     let mut env = Environment::new();
     env.add_template("report", html_template)?;
-    let rendered = env.get_template("report")?.render(&context)?;
+    let rendered = env
+        .get_template("report")?
+        .render(minijinja::Value::from(minijinja::value::Serde(&context)))?;
     fs::write(output_path, rendered)?;
 
     Ok(())
