@@ -14,9 +14,3 @@ plotters = "0.3.7"
 rust_xlsxwriter = "0.105.0"
 serde = { version = "1.0.229", features = ["derive"] }
 zip = "9.9.0"
-
-[build]
-jobs = 2
-
-[profile.dev]
-codegen-units = 1

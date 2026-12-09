@@ -66,10 +66,6 @@ impl NewRef {
 impl CNVRun {
     pub fn run(self, args: GlobalArgs, conn: &Connection) -> Result<()> {
         if args.workdir.exists() {
-            eprintln!(
-                "Output directory {:?} already exists. Skipping analysis.",
-                args.workdir
-            );
             std::process::exit(1);
         }
         fs::create_dir_all(&args.workdir)?;
@@ -165,7 +161,7 @@ fn main() -> Result<()> {
 /// Extrait `<sample_name>/*.amplicon.cov.xls` vers `<workdir>/<sample_name>.bed`
 fn extract_amplicon_files_from_zip(input_zip: &Path, workdir: &Path) -> Result<Vec<PathBuf>> {
     fs::create_dir_all(workdir)?;
-    let file = File::open(input_zip).with_context(|| format!("Ouverture de {:?}", input_zip))?;
+    let file = File::open(input_zip).with_context(|| format!("Ouverture {:?}", input_zip))?;
     let mut archive = ZipArchive::new(file)?;
     let mut written_files = Vec::new();
 
@@ -420,6 +416,7 @@ fn export_table_to_excel(
     }
 
     workbook.save(output_path)?;
+
     Ok(())
 }
 
@@ -515,7 +512,12 @@ fn plot_cnv_results(
         let root = BitMapBackend::with_buffer(&mut rgb_buffer, (width, height)).into_drawing_area();
         root.fill(&WHITE)?;
 
-        let max_y = points.iter().map(|(_, y)| *y).fold(2.6_f64, f64::max);
+        // Ignore NaN/inf : inf (référence à profondeur nulle) fait boucler plotters sans fin
+        let max_y = points
+            .iter()
+            .map(|(_, y)| *y)
+            .filter(|y| y.is_finite())
+            .fold(2.6_f64, f64::max);
 
         let mut chart = ChartBuilder::on(&root)
             .caption(title_label, ("sans-serif", 22))
@@ -528,7 +530,8 @@ fn plot_cnv_results(
             .configure_mesh()
             .x_desc(x_axis_label)
             .y_desc(y_axis_label)
-            .x_labels(if x_ticks_as_labels { points.len() } else { 0 })
+            // Jamais 0 : plotters boucle indéfiniment sur un axe entier avec max_points = 0
+            .x_labels(if x_ticks_as_labels { points.len() } else { 1 })
             .x_label_formatter(&|idx| {
                 if !x_ticks_as_labels {
                     return String::new();
@@ -549,17 +552,23 @@ fn plot_cnv_results(
             ))?;
         }
 
-        // Nuage de points colorés par statut CNV
-        chart.draw_series(points.iter().enumerate().map(|(i, (_, y))| {
-            let color = if *y < deletion_threshold {
-                &RED
-            } else if *y >= duplication_threshold {
-                &GREEN
-            } else {
-                &BLUE
-            };
-            Circle::new((i, *y), 4, color.filled())
-        }))?;
+        // Nuage de points colorés par statut CNV (les ratios non finis ne sont pas traçables)
+        chart.draw_series(
+            points
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, y))| y.is_finite())
+                .map(|(i, (_, y))| {
+                    let color = if *y < deletion_threshold {
+                        &RED
+                    } else if *y >= duplication_threshold {
+                        &GREEN
+                    } else {
+                        &BLUE
+                    };
+                    Circle::new((i, *y), 4, color.filled())
+                }),
+        )?;
 
         root.present()?;
     }

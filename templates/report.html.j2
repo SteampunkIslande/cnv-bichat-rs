@@ -19,7 +19,7 @@
     <div class="container mt-5">
         <h1>CNV Report</h1>
         <ul class="nav nav-tabs" id="sampleTabs" role="tablist">
-            {% for sample_name, sample_data in samples.items() %}
+            {% for sample_name, sample_data in samples|items %}
             <li class="nav-item">
                 <a class="nav-link {% if loop.first %}active{% endif %}" id="A{{ sample_name }}-tab" data-toggle="tab"
                     href="#A{{ sample_name }}" role="tab" aria-controls="A{{ sample_name }}"
@@ -28,7 +28,7 @@
             {% endfor %}
         </ul>
         <div class="tab-content" id="sampleTabsContent">
-            {% for sample_name, sample_data in samples.items() %}
+            {% for sample_name, sample_data in samples|items %}
             <div class="tab-pane fade {% if loop.first %}show active{% endif %}" id="A{{ sample_name }}" role="tabpanel"
                 aria-labelledby="A{{ sample_name }}-tab">
                 <h3>{{ sample_name }}</h3>
