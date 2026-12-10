@@ -110,10 +110,9 @@ jobs:
         run: |
           ext=""
           if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
-          cp "target/${{ matrix.target }}/release/cnv-bichat${ext}" "cnv-bichat-${{ matrix.target }}${ext}"
+          cp "target/${{ matrix.target }}/release/cnv-bichat-rs${ext}" "cnv-bichat-${{ matrix.target }}${ext}"
 
       - name: Upload artifact
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: cnv-bichat-${{ matrix.target }}
