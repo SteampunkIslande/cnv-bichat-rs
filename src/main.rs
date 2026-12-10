@@ -321,7 +321,7 @@ fn generate_new_ref(conn: &Connection, output_path: &Path) -> Result<()> {
             "#,
         ref_out = output_path.display(),
     ))?;
-    return Ok(());
+    Ok(())
 }
 
 /// DuckDB analytics pipeline: normalization, pivots, Excel exports and HTML reports
@@ -380,14 +380,14 @@ fn cnv_call(
 
     // 4. Excel exports
     export_table_to_excel(
-        &conn,
+        conn,
         "final_amplicon_ratio_table",
         &args.workdir.join("amplicon_ratio.xlsx"),
         deletion_threshold,
         duplication_threshold,
     )?;
     export_table_to_excel(
-        &conn,
+        conn,
         "final_gene_ratio_table",
         &args.workdir.join("gene_ratio.xlsx"),
         deletion_threshold,
@@ -396,7 +396,7 @@ fn cnv_call(
 
     // 5. HTML reports with embedded charts
     write_cnv_report(
-        &conn,
+        conn,
         "final_amplicon_ratio_table",
         "region_id",
         &args.workdir.join("cnv_amplicons_report.html"),
@@ -406,7 +406,7 @@ fn cnv_call(
         false,
     )?;
     write_cnv_report(
-        &conn,
+        conn,
         "final_gene_ratio_table",
         "GENE",
         &args.workdir.join("cnv_genes_report.html"),
