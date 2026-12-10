@@ -19,6 +19,10 @@ use zip::ZipArchive;
 use clap::CommandFactory as _;
 use clap_markdown_generator::generate_markdown_for_command;
 
+/// Generates new reference BED file
+///
+/// This command takes either a zip archive or a BED/TSV coverage file, and assumes that reported depths are baseline data.
+/// The resulting baseline will only contain the regions specified in the design bed file (see )
 #[derive(Debug, Parser)]
 pub struct NewRef {
     /// Genexus .zip archive or coverage file (.bed / .tsv)
@@ -30,6 +34,13 @@ pub struct NewRef {
     output_file: PathBuf,
 }
 
+/// Evaluate CNV for samples found in <INPUT_FILES>
+///
+/// This subcommand will generate, inside the workdir folder:
+/// - amplicon_ratio.xlsx (one column per sample, one line for each amplicon's estimated duplication level)
+/// - gene_ratio.xlsx (one column per sample, one line for each gene's estimated duplication level)
+/// - cnv_amplicon_report.html (tabbed html, one tab per sample, shows both a list of deletions, duplications, along with a plot of all observed ratios)
+/// - cnv_genes_report.html (tabbed html, one tab per sample, shows both a list of deletions, duplications, along with a plot of all observed ratios)
 #[derive(Debug, Parser)]
 pub struct CNVRun {
     /// Genexus .zip archive(s) or list of coverage files (.bed / .tsv)
