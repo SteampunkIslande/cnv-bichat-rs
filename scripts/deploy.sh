@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Incrémente la version dans Cargo.toml, pousse le commit et déclenche
-# le pipeline de release via `gh`. Nécessite: git, gh authentifiés.
+# Bump the version in Cargo.toml, push the commit and the annotated tag,
+# then trigger the release pipeline via `gh`.
+# This script is the ONLY place that creates the release tag.
+# Requires: git, gh (authenticated).
 set -euo pipefail
 
 LEVEL="${1:-patch}"
@@ -8,43 +10,53 @@ CARGO_TOML="Cargo.toml"
 WORKFLOW=".github/workflows/deploy.yml"
 
 err() { echo -e "❌ $*" >&2; exit 1; }
-[ -f "$CARGO_TOML" ] || err "Cargo.toml introuvable (lancer depuis la racine du projet)"
-command -v gh >/dev/null || err "gh CLI requis (https://cli.github.com)"
+[ -f "$CARGO_TOML" ] || err "Cargo.toml not found (run from the project root)"
+command -v gh >/dev/null || err "gh CLI required (https://cli.github.com)"
+command -v git >/dev/null || err "git required"
 
 CURRENT=$(awk -F'"' '/^version[[:space:]]*=/ {print $2; exit}' "$CARGO_TOML")
-[ -n "$CURRENT" ] || err "Version introuvable dans $CARGO_TOML"
+[ -n "$CURRENT" ] || err "Version not found in $CARGO_TOML"
 
-# Calcul de la nouvelle version
+# Compute the next version
 case "$LEVEL" in
   major) NEXT=$(echo "$CURRENT" | awk -F. '{printf "%d.%s.%s", $1+1,0,0}') ;;
   minor) NEXT=$(echo "$CURRENT" | awk -F. '{printf "%s.%d.%d", $1, $2+1,0}') ;;
   patch) NEXT=$(echo "$CURRENT" | awk -F. '{printf "%s.%s.%d", $1,$2,$3+1}') ;;
-  *)     NEXT="$LEVEL" ;;  # version explicite: 1.2.3
+  *)     NEXT="$LEVEL" ;;  # explicit version: 1.2.3
 esac
 if ! [[ "$NEXT" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-  err "Version invalide: '$NEXT' (attendu X.Y.Z[-pre][+build] ou patch|minor|major)"
+  err "Invalid version: '$NEXT' (expected X.Y.Z[-pre][+build] or patch|minor|major)"
 fi
 
-echo "   Version actuelle : $CURRENT"
-echo "-> Nouvelle version : $NEXT (tag v$NEXT)"
+echo "   Current version: $CURRENT"
+echo "-> Next version   : $NEXT (tag v$NEXT)"
 
-# Garde-fous Git
-git rev-parse --is-inside-work-tree >/dev/null || err "Pas dans un dépôt git"
-[ -n "$(git status --porcelain)" ] && err "Arbre de travail sale — commit/stash d'abord"
+# Git safety checks
+git rev-parse --is-inside-work-tree >/dev/null || err "Not inside a git repository"
+[ -z "$(git status --porcelain)" ] || err "Working tree is dirty — commit/stash first"
+
+# The tag must not exist yet, neither locally nor on the remote
+if git rev-parse -q --verify "refs/tags/v$NEXT" >/dev/null; then
+  err "Tag v$NEXT already exists locally — pick a newer version"
+fi
+if git ls-remote --tags origin "refs/tags/v$NEXT" | grep -q .; then
+  err "Tag v$NEXT already exists on origin — pick a newer version"
+fi
+
 BRANCH=$(git branch --show-current)
-if [ "$BRANCH" != "main" ] && ! read -rp "   Branche courante = '$BRANCH' (attendu main). Continuer ? [y/N] " ok \
-  || [[ ! "${ok:-N}" =~ ^[Yy]$ ]]; then
-  err "Abandonné sur la branche $BRANCH"
+if [ "$BRANCH" != "main" ]; then
+  read -rp "   Current branch is '$BRANCH' (expected main). Continue? [y/N] " ok
+  [[ "${ok:-N}" =~ ^[Yy]$ ]] || err "Aborted on branch $BRANCH"
 fi
 
-read -rp "🚀 Déployer v$NEXT depuis '$BRANCH' ? [y/N] " CONFIRM
-[[ "$CONFIRM" =~ ^[Yy]$ ]] || err "Annulé"
+read -rp "🚀 Release v$NEXT from '$BRANCH'? [y/N] " CONFIRM
+[[ "$CONFIRM" =~ ^[Yy]$ ]] || err "Cancelled"
 
-# Mise à jour du Cargo.toml (compatible GNU sed et BSD/macOS)
+# Update Cargo.toml (compatible with GNU sed and BSD/macOS)
 awk -v v="$NEXT" '/^version[[:space:]]*=/ {print "version = \"" v "\""; next} {print}' \
   "$CARGO_TOML" > "$CARGO_TOML.tmp" && mv "$CARGO_TOML.tmp" "$CARGO_TOML"
 
-# Synchronise le Cargo.lock si présent (cargo-edit recommandé)
+# Sync Cargo.lock if present (cargo-edit recommended)
 if [ -f Cargo.lock ]; then
   if command -v cargo-set-version >/dev/null; then
     cargo set-version --workspace "$NEXT"
@@ -54,21 +66,29 @@ if [ -f Cargo.lock ]; then
   fi
 fi
 
-git add "$CARGO_TOML" Cargo.lock
+git add "$CARGO_TOML"
+[ -f Cargo.lock ] && git add Cargo.lock
 git commit -m "chore(release): bump version to $NEXT"
 
 if ! git push origin "$BRANCH"; then
-  err "Échec du push (branche derrière l'origin ? Essaie: git pull --rebase && relance)"
+  err "Branch push failed (branch behind origin? Try: git pull --rebase && retry)"
 fi
 
-echo "-> Déclenchement du pipeline de release..."
-gh workflow run "$WORKFLOW" --ref "$BRANCH" -f skip_confirm=true
+# Create and push the annotated tag BEFORE triggering the workflow;
+# the release job fails if this tag is missing.
+git tag -a "v$NEXT" -m "Release v$NEXT"
+if ! git push origin "v$NEXT"; then
+  err "Failed to push tag v$NEXT (branch was pushed; delete or push the tag manually)"
+fi
+
+echo "-> Triggering the release pipeline..."
+gh workflow run "$WORKFLOW" --ref "$BRANCH"
 
 REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 echo ""
-echo "📦 À l'issue du CI, la release sera ici :"
+echo "📦 Once CI finishes, the release will be at:"
 echo "   https://github.com/$REPO/releases/tag/v$NEXT"
 echo ""
-echo "ℹ️  Côté macOS, les binaires non notarisés déclencheront un avertissement Gatekeeper."
-echo "   Instructions pour l'utilisateur : clic droit sur le fichier → 'Ouvrir', ou :"
+echo "ℹ️  On macOS, unsigned binaries will trigger a Gatekeeper warning."
+echo "   Tell users to: right-click the file -> 'Open', or:"
 echo "   sudo xattr -dr com.apple.quarantine /path/to/cnv-bichat-x86_64-apple-darwin"

@@ -568,6 +568,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap-markdown-generator"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10838979281797a31e2d103f544aa287e7723db452cb8aa62149ee0e38784eb3"
+dependencies = [
+ "clap",
+]
+
+[[package]]
 name = "clap_builder"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -614,11 +623,12 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "cnv-bichat-rs"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
  "clap",
+ "clap-markdown-generator",
  "duckdb",
  "image 0.25.10",
  "minijinja",

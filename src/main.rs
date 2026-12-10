@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::env;
 use std::fs::{self, File};
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
@@ -15,32 +16,35 @@ use rust_xlsxwriter::{Color as XLColor, Format, Workbook};
 use serde::Serialize;
 use zip::ZipArchive;
 
+use clap::CommandFactory as _;
+use clap_markdown_generator::generate_markdown_for_command;
+
 #[derive(Debug, Parser)]
 pub struct NewRef {
-    /// Archive .zip Genexus ou fichier de couverture (.bed / .tsv)
+    /// Genexus .zip archive or coverage file (.bed / .tsv)
     #[arg(required = true)]
     input_file: PathBuf,
 
-    /// Fichier .bed de référence à créer
+    /// .bed reference file to create
     #[arg(long, default_value = ".")]
     output_file: PathBuf,
 }
 
 #[derive(Debug, Parser)]
 pub struct CNVRun {
-    /// Archive(s) .zip Genexus ou liste de fichiers de couverture (.bed / .tsv)
+    /// Genexus .zip archive(s) or list of coverage files (.bed / .tsv)
     #[arg(required = true, num_args = 1..)]
     input_files: Vec<PathBuf>,
 
-    /// Seuil au-dessus duquel un ratio est classé comme duplication
+    /// Ratio above which a ratio is classified as duplication
     #[arg(long, default_value_t = 1.76)]
     duplication_threshold: f64,
 
-    /// Seuil en dessous duquel un ratio est classé comme délétion
+    /// Ratio below which a ratio is classified as deletion
     #[arg(long, default_value_t = 0.5)]
     deletion_threshold: f64,
 
-    /// Fichier BED de couverture de référence (témoin sans CNV)
+    /// Reference BED coverage file (control sample without CNV)
     #[arg(long, required = true)]
     reference_coverage_bed: PathBuf,
 }
@@ -48,14 +52,11 @@ pub struct CNVRun {
 impl NewRef {
     pub fn run(self, args: GlobalArgs, conn: &Connection) -> Result<()> {
         if !args.design_bed.exists() {
-            bail!("Design BED introuvable : {:?}", args.design_bed);
+            bail!("Design BED not found: {:?}", args.design_bed);
         }
 
         if self.output_file.exists() {
-            bail!(
-                "Le fichier de référence existe déjà : {:?}",
-                self.output_file
-            );
+            bail!("Reference file already exists: {:?}", self.output_file);
         }
         generate_new_ref(conn, &self.output_file)?;
 
@@ -111,17 +112,17 @@ pub enum Commands {
 
 #[derive(Parser)]
 pub struct GlobalArgs {
-    /// Dossier de travail
+    /// Working directory
     #[arg(long, required = true)]
     workdir: PathBuf,
 
-    /// Fichier BED du design du panel (colonnes: contig_id, GENE, region_id)
+    /// Panel design BED file (columns: contig_id, GENE, region_id)
     #[arg(long, required = true)]
     design_bed: PathBuf,
 }
 
 #[derive(Parser)]
-#[command(about = "Détection de CNV par profondeur d'amplicons")]
+#[command(about = "CNV detection from amplicon depth")]
 pub struct Cli {
     #[command(flatten)]
     args: GlobalArgs,
@@ -153,15 +154,39 @@ struct SampleReport {
     graph: String,
 }
 
+/// Writes CLI help to a file named `rtfm.md` in `$PWD` iff run in debug mode
+///
+#[cfg(debug_assertions)]
+fn write_doc() -> Result<()> {
+    let command = Cli::command();
+    let md = generate_markdown_for_command(command);
+    std::fs::write(Path::new("rtfm.md"), md.as_bytes())
+        .with_context(|| "I was trying to write rtfm.md...")?;
+
+    Ok(())
+}
+
+/// A no-op in release mode
+///
+#[cfg(not(debug_assertions))]
+fn write_doc() -> Result<()> {
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    // No arguments provided? In debug mode, this will write the whole CLI documentation in $PWD/rtfm.md
+    if env::args().len() == 1 {
+        write_doc()?;
+    }
     let cli = Cli::parse();
     cli.run()
 }
 
-/// Extrait `<sample_name>/*.amplicon.cov.xls` vers `<workdir>/<sample_name>.bed`
+/// Extract `<sample_name>/*.amplicon.cov.xls` into `<workdir>/<sample_name>.bed`
 fn extract_amplicon_files_from_zip(input_zip: &Path, workdir: &Path) -> Result<Vec<PathBuf>> {
     fs::create_dir_all(workdir)?;
-    let file = File::open(input_zip).with_context(|| format!("Ouverture {:?}", input_zip))?;
+    let file =
+        File::open(input_zip).with_context(|| format!("Failed to open {}", input_zip.display()))?;
     let mut archive = ZipArchive::new(file)?;
     let mut written_files = Vec::new();
 
@@ -176,7 +201,7 @@ fn extract_amplicon_files_from_zip(input_zip: &Path, workdir: &Path) -> Result<V
             None => continue,
         };
 
-        // Attend une structure `<sample_name>/<fichier>.amplicon.cov.xls`
+        // Expects a `<sample_name>/<file>.amplicon.cov.xls` structure
         let components: Vec<_> = enclosed.components().collect();
         if components.len() == 2 {
             let sample_name = components[0].as_os_str().to_string_lossy();
@@ -206,7 +231,7 @@ fn prepare_normalize_table(
         .collect::<Vec<_>>()
         .join(", ");
 
-    // 1. Chargement du panel et des couvertures échantillons via vues temporaires DuckDB
+    // 1. Load the panel and sample coverages via temporary DuckDB views
     conn.execute_batch(&format!(
         r#"
         CREATE TEMP VIEW ref_table AS
@@ -262,7 +287,7 @@ fn generate_new_ref(conn: &Connection, output_path: &Path) -> Result<()> {
     return Ok(());
 }
 
-/// Pipeline analytique DuckDB : normalisation, pivots, exports Excel et rapports HTML
+/// DuckDB analytics pipeline: normalization, pivots, Excel exports and HTML reports
 fn cnv_call(
     input_beds: &[PathBuf],
     args: &GlobalArgs,
@@ -273,7 +298,7 @@ fn cnv_call(
 ) -> Result<()> {
     prepare_normalize_table(input_beds, &args.design_bed, &args.workdir, conn)?;
 
-    // 3. Scénario détection de CNV (calcul des ratios et tables pivotées)
+    // 3. CNV detection step (ratio computation and pivoted tables)
     conn.execute_batch(&format!(
         r#"
         CREATE TEMP VIEW reference_coverage_table AS
@@ -316,7 +341,7 @@ fn cnv_call(
         ref_in = reference_bed.display(),
     ))?;
 
-    // 4. Exports Excel
+    // 4. Excel exports
     export_table_to_excel(
         &conn,
         "final_amplicon_ratio_table",
@@ -332,7 +357,7 @@ fn cnv_call(
         duplication_threshold,
     )?;
 
-    // 5. Rapports HTML avec graphiques embarqués
+    // 5. HTML reports with embedded charts
     write_cnv_report(
         &conn,
         "final_amplicon_ratio_table",
@@ -357,7 +382,7 @@ fn cnv_call(
     Ok(())
 }
 
-/// Récupère dynamiquement les noms de colonnes d'une table DuckDB via DESCRIBE
+/// Fetch the column names of a DuckDB table dynamically via DESCRIBE
 fn get_table_columns(conn: &Connection, table_name: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(&format!("DESCRIBE {table_name}"))?;
     let cols = stmt
@@ -483,7 +508,7 @@ fn write_cnv_report(
         );
     }
 
-    // Template HTML embarqué à la compilation
+    // HTML template embedded at compile time
     let html_template = include_str!("../templates/report.html.j2");
     let mut env = Environment::new();
     env.add_template("report", html_template)?;
@@ -495,7 +520,7 @@ fn write_cnv_report(
     Ok(())
 }
 
-/// Génère le scatter plot en mémoire et le retourne encodé en PNG base64
+/// Generate the scatter plot in memory and return it PNG base64-encoded
 fn plot_cnv_results(
     points: &[(String, f64)],
     deletion_threshold: f64,
@@ -512,7 +537,7 @@ fn plot_cnv_results(
         let root = BitMapBackend::with_buffer(&mut rgb_buffer, (width, height)).into_drawing_area();
         root.fill(&WHITE)?;
 
-        // Ignore NaN/inf : inf (référence à profondeur nulle) fait boucler plotters sans fin
+        // Ignore NaN/inf: inf (reference with zero depth) makes plotters loop forever
         let max_y = points
             .iter()
             .map(|(_, y)| *y)
@@ -530,7 +555,7 @@ fn plot_cnv_results(
             .configure_mesh()
             .x_desc(x_axis_label)
             .y_desc(y_axis_label)
-            // Jamais 0 : plotters boucle indéfiniment sur un axe entier avec max_points = 0
+            // Never 0: plotters loops indefinitely on an integer axis with max_points = 0
             .x_labels(if x_ticks_as_labels { points.len() } else { 1 })
             .x_label_formatter(&|idx| {
                 if !x_ticks_as_labels {
@@ -544,7 +569,7 @@ fn plot_cnv_results(
             })
             .draw()?;
 
-        // Lignes horizontales de seuils (deletion, duplication, 2.4)
+        // Horizontal threshold lines (deletion, duplication, 2.4)
         for threshold in [deletion_threshold, duplication_threshold, 2.4] {
             chart.draw_series(LineSeries::new(
                 [(0, threshold), (points.len(), threshold)],
@@ -552,7 +577,7 @@ fn plot_cnv_results(
             ))?;
         }
 
-        // Nuage de points colorés par statut CNV (les ratios non finis ne sont pas traçables)
+        // Scatter points colored by CNV status (non-finite ratios cannot be plotted)
         chart.draw_series(
             points
                 .iter()
@@ -574,7 +599,7 @@ fn plot_cnv_results(
     }
 
     let img =
-        RgbImage::from_raw(width, height, rgb_buffer).context("Erreur conversion buffer image")?;
+        RgbImage::from_raw(width, height, rgb_buffer).context("Failed to convert image buffer")?;
     let mut png_bytes = Cursor::new(Vec::new());
     img.write_to(&mut png_bytes, ImageFormat::Png)?;
 

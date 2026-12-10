@@ -1,12 +1,13 @@
 [package]
 name = "cnv-bichat-rs"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
+clap-markdown-generator = "0.2.0"
 duckdb = { version = "1.20001.0", features = ["bundled"] }
 image = "0.25.10"
 minijinja = { version = "3.1.0", features = ["serde"] }

@@ -1,10 +1,13 @@
 name: CI & Release
 
 on:
-  workflow_dispatch: # déclenché par scripts/deploy.sh
+  workflow_dispatch: # triggered by scripts/deploy.sh
 
 env:
   CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -16,9 +19,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig1-dev libfreetype6-dev
+
       - uses: dtolnay/rust-toolchain@stable
         with: { components: rustfmt, clippy }
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+          cache-on-failure: true
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
 
@@ -29,44 +41,84 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # zigbuild évite d'installer musle-tools (pas de gcc requis)
+          # zigbuild avoids installing musl-tools (no glibc cross-gcc required).
+          # No musl fontconfig package exists, so fontconfig is dlopen'ed at
+          # runtime on this target (handled in the Build & test step).
           - { os: ubuntu-latest,  target: x86_64-unknown-linux-musl,  zig: true }
-          # runners arm64 natifs -> cible native instantanée, Intel compilé croisé
+          # Native arm64 runners -> instant native target; Intel is built cross
           - { os: macos-latest,   target: aarch64-apple-darwin,       zig: false }
           - { os: macos-latest,   target: x86_64-apple-darwin,        zig: false }
-          # MSVC : pas de cross depuis Linux (non supporté par zigbuild)
+          # MSVC: no cross-compile from Linux (not supported by zigbuild)
           - { os: windows-latest, target: x86_64-pc-windows-msvc,     zig: false }
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install native dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig1-dev libfreetype6-dev
+
+      - name: Install native dependencies (macOS)
+        if: runner.os == 'macOS'
+        # C++ toolchain ships with the Xcode command line tools on the runners.
+        run: brew install pkg-config fontconfig freetype
+
+      - name: Install native dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        # MSVC C++ build tools are preinstalled on windows-latest.
+        # fontconfig is not required on Windows (font-kit uses DirectWrite).
+        run: choco install -y pkgconfiglite
+
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "${{ matrix.target }}" }
-      - name: Install cargo-zigbuild
+
+      - name: Cache pipx tools (cargo-zigbuild)
         if: matrix.zig
+        id: pipx-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/pipx
+          key: pipx-cargo-zigbuild-${{ runner.os }}-v1
+
+      - name: Install cargo-zigbuild
+        if: matrix.zig && steps.pipx-cache.outputs.cache-hit != 'true'
         run: pipx install cargo-zigbuild || cargo install cargo-zigbuild --locked
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          cache-on-failure: true
 
       - name: Build & test
+        shell: bash
         run: |
-          cmd="cargo"; [ "${{ matrix.zig }}" = "true" ] && cmd="cargo zigbuild"
+          cmd="cargo"
+          if [ "${{ matrix.zig }}" = "true" ]; then
+            cmd="cargo zigbuild"
+            # fontconfig must not be linked at build time for musl; load it at runtime
+            export RUST_FONTCONFIG_DLOPEN=1
+          fi
           $cmd build --release --locked --target "${{ matrix.target }}"
           $cmd test  --locked               --target "${{ matrix.target }}"
-        shell: bash
 
-      # Binaire brut, prêt à être téléchargé tel quel
+      # Raw binary, ready to be downloaded as-is
       - name: Prepare binary
         shell: bash
         run: |
-          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
-          cp target/${{ matrix.target }}/release/cnv-bichat$ext "cnv-bichat-${{ matrix.target }}$ext"
+          ext=""
+          if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+          cp "target/${{ matrix.target }}/release/cnv-bichat${ext}" "cnv-bichat-${{ matrix.target }}${ext}"
 
       - name: Upload artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: cnv-bichat-${{ matrix.target }}
-          path: cnv-bichat-*.*
+          path: cnv-bichat-*
+          if-no-files-found: error
           retention-days: 30
 
   release:
@@ -82,27 +134,28 @@ jobs:
           VERSION=$(awk -F'"' '/^version[[:space:]]*=/ {print $2; exit}' Cargo.toml)
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      # Crée le tag git s'il n'existe pas (le script local ne pousse que la branche)
-      - name: Create & push tag v$VERSION
+      # The tag is created and pushed by scripts/deploy.sh — never by this workflow.
+      - name: Verify tag v${{ env.VERSION }} exists on origin
         run: |
-          TAG="v${{ env.VERSION }}"
-          if ! git ls-remote --tags origin "refs/tags/$TAG" | grep -q .; then
-            git config user.name  "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git tag -a "$TAG" -m "Release $VERSION"
-            git push origin "$TAG"
+          if ! git ls-remote --tags origin "refs/tags/v${{ env.VERSION }}" | grep -q .; then
+            echo "::error::Tag v${{ env.VERSION }} not found on origin. Create and push it with scripts/deploy.sh instead of creating it here."
+            exit 1
           fi
 
       - uses: actions/download-artifact@v4
         with: { path: raw/ }
 
-      # Renommage final : nom + version pour l'utilisateur
+      # Final rename: <name>-<target>-v<version>[.exe] for the end user
       - name: Stage binaries
         run: |
           mkdir staged
           find raw -type f | while read -r f; do
             base=$(basename "$f")
-            cp "$f" "staged/${base%-*.*}-v${{ env.VERSION }}${base#*-?*.}"
+            case "$base" in
+              *.exe) stem="${base%.exe}"; ext=".exe" ;;
+              *)     stem="$base";        ext="" ;;
+            esac
+            cp "$f" "staged/${stem}-v${{ env.VERSION }}${ext}"
           done
 
       - name: Create GitHub Release
