@@ -1,10 +1,10 @@
 # `cnv-bichat-rs`
 
-Common arguments, shared between the `new-ref` and the `cnv-run` subcommands
-
-They must be specified before choosing the command
+CNV detection from amplicon depth
 
 ## Parameters
+
+These are the global parameters, shared between the `new-ref` and the `cnv-run` subcommands.
 
 - [`--workdir <WORKDIR>`](#cnv-bichat-rs-workdir): Working directory
 - [`--design-bed <DESIGN_BED>`](#cnv-bichat-rs-design-bed): Panel design BED file (columns: contig_id, GENE, region_id)
@@ -49,7 +49,7 @@ This command takes either a zip archive or a BED/TSV coverage file, and assumes 
 ### Parameters
 
 - [`<input_file>`](#cnv-bichat-rs-new-ref-input-file): Genexus .zip archive or coverage file (.bed / .tsv)
-- [`--output-file <OUTPUT_FILE>`](#cnv-bichat-rs-new-ref-output-file): .bed reference file to create
+- [`--output-file <OUTPUT_FILE>`](#cnv-bichat-rs-new-ref-output-file): .bed reference file to create in workdir
 
 <a id="cnv-bichat-rs-new-ref-input-file"></a>
 #### `<input_file>`
@@ -66,7 +66,7 @@ Genexus .zip archive or coverage file (.bed / .tsv)
 <a id="cnv-bichat-rs-new-ref-output-file"></a>
 #### `--output-file <OUTPUT_FILE>`
 
-.bed reference file to create
+.bed reference file to create in workdir
 
 | Field         | Value                         |
 | ------------- | ----------------------------- |
@@ -74,13 +74,13 @@ Genexus .zip archive or coverage file (.bed / .tsv)
 | Required      | No                            |
 | Value         | Yes                           |
 | Value name    | `OUTPUT_FILE`                 |
-| Default value | `.`                           |
+| Default value | `reference.bed`               |
 
 ## `cnv-bichat-rs cnv-run`
 
 Evaluate CNV for samples found in <INPUT_FILES>
 
-This subcommand runs
+This subcommand will generate, inside the workdir folder: - amplicon_ratio.xlsx (one column per sample, one line for each amplicon's estimated duplication level) - gene_ratio.xlsx (one column per sample, one line for each gene's estimated duplication level) - cnv_amplicon_report.html (tabbed html, one tab per sample, shows both a list of deletions, duplications, along with a plot of all observed ratios) - cnv_genes_report.html (tabbed html, one tab per sample, shows both a list of deletions, duplications, along with a plot of all observed ratios)
 
 ### Parameters
 

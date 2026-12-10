@@ -28,7 +28,7 @@ pub struct NewRef {
     #[arg(required = true)]
     input_file: PathBuf,
 
-    /// .bed reference file to create (or directory in which to create `reference.bed`)
+    /// .bed reference file to create in workdir (relative to workdir)
     #[arg(long, default_value = "reference.bed")]
     output_file: PathBuf,
 }
@@ -68,16 +68,13 @@ impl NewRef {
             bail!("Input file not found: {:?}", self.input_file);
         }
 
-        let output_path = if self.output_file.is_dir() {
-            self.output_file.join("reference.bed")
-        } else {
-            self.output_file.clone()
-        };
+        let output_path = args.workdir.join(&self.output_file);
         if output_path.exists() {
             bail!("Reference file already exists: {:?}", output_path);
         }
-
-        fs::create_dir_all(&args.workdir)?;
+        if !output_path.starts_with(&args.workdir) {
+            bail!("Output reference file must be in `workdir` or one of its subdirectories.")
+        }
 
         let bed_files: Vec<PathBuf> =
             if self.input_file.extension().and_then(|s| s.to_str()) == Some("zip") {
@@ -103,11 +100,6 @@ impl NewRef {
 
 impl CNVRun {
     pub fn run(self, args: GlobalArgs, conn: &Connection) -> Result<()> {
-        if args.workdir.exists() {
-            std::process::exit(1);
-        }
-        fs::create_dir_all(&args.workdir)?;
-
         let (zip_files, bed_files): (Vec<PathBuf>, Vec<PathBuf>) = self
             .input_files
             .iter()
@@ -171,6 +163,12 @@ impl Cli {
     fn run(self) -> Result<()> {
         let Cli { args, command } = self;
         let conn = Connection::open_in_memory()?;
+
+        if args.workdir.exists() {
+            bail!("{} already exists!", args.workdir.display())
+        }
+        fs::create_dir_all(&args.workdir)?;
+
         match command {
             Commands::NewRef(cmd) => cmd.run(args, &conn)?,
             Commands::CNVRun(cmd) => cmd.run(args, &conn)?,
