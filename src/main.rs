@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use clap::CommandFactory as _;
 use clap::{Parser, Subcommand};
+use clap_markdown_generator::generate_markdown_for_command;
 use duckdb::{Connection, types::ValueRef};
 use image::{ImageFormat, RgbImage};
 use minijinja::Environment;
@@ -15,9 +17,6 @@ use plotters::style::Color;
 use rust_xlsxwriter::{Color as XLColor, Format, Workbook};
 use serde::Serialize;
 use zip::ZipArchive;
-
-use clap::CommandFactory as _;
-use clap_markdown_generator::generate_markdown_for_command;
 
 /// Generates new reference BED file
 ///
@@ -181,6 +180,8 @@ fn write_doc() -> Result<()> {
 ///
 #[cfg(not(debug_assertions))]
 fn write_doc() -> Result<()> {
+    let command = Cli::command();
+    let _md = generate_markdown_for_command(command);
     Ok(())
 }
 

@@ -7,58 +7,200 @@
     <title>CNV Report</title>
     <link href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css" rel="stylesheet">
     <style>
-        .scrollable {
+        html,
+        body {
+            height: 100%;
+        }
+
+        /* Full-viewport layout: sidebar tabs on the left, plot filling the rest. */
+        .app-layout {
+            display: flex;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        .sidebar {
+            flex: 0 0 260px;
+            width: 260px;
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+            border-right: 1px solid #dee2e6;
+            background-color: #f8f9fa;
+        }
+
+        .sidebar .brand {
+            padding: 1rem 1rem 0.5rem;
+        }
+
+        .sidebar .nav {
+            padding: 0.5rem;
+        }
+
+        .sidebar .nav-link {
+            margin-bottom: 0.25rem;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .content {
+            flex: 1 1 auto;
+            min-width: 0;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .tab-content {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+        }
+
+        .tab-pane {
+            flex: 1 1 auto;
+            min-width: 0;
+            min-height: 0;
+        }
+
+        /* Bootstrap shows the active pane as a block; make it a column
+           instead so the plot below can grow to fill the remaining height. */
+        .tab-pane.active {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .sample-header {
+            flex-shrink: 0;
+            padding: 1rem 1.25rem 0.75rem;
+            border-bottom: 1px solid #dee2e6;
+        }
+
+        .findings {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem 3rem;
+            margin-top: 0.5rem;
+        }
+
+        .findings h4 {
+            font-size: 1rem;
+        }
+
+        .findings ul,
+        .findings p {
+            margin-bottom: 0;
+        }
+
+        .plot {
+            flex: 1 1 auto;
+            min-height: 0;
             overflow: auto;
+            padding: 0.75rem 1.25rem 1.25rem;
+        }
+
+        .plot img {
+            display: block;
             width: 100%;
-            height: 600px;
+            height: 100%;
+            object-fit: contain;
+            object-position: top center;
+        }
+
+        /* Below a 900px-wide window, hold the plot at a readable minimum
+           width instead of shrinking it further; .plot's overflow:auto
+           then provides scroll bars. */
+        @media (max-width: 900px) {
+            .plot img {
+                min-width: 900px;
+            }
+        }
+
+        /* On narrow screens, fall back to tabs stacked above the plot instead. */
+        @media (max-width: 768px) {
+            .app-layout {
+                flex-direction: column;
+            }
+
+            .sidebar {
+                flex: 0 0 auto;
+                width: 100%;
+                border-right: 0;
+                border-bottom: 1px solid #dee2e6;
+            }
+
+            .sidebar .nav {
+                flex-direction: row !important;
+                flex-wrap: nowrap;
+                overflow-x: auto;
+            }
+
+            .sidebar .nav-item {
+                flex-shrink: 0;
+            }
         }
     </style>
 </head>
 
 <body>
-    <div class="container mt-5">
-        <h1>CNV Report</h1>
-        <ul class="nav nav-tabs" id="sampleTabs" role="tablist">
-            {% for sample_name, sample_data in samples|items %}
-            <li class="nav-item">
-                <a class="nav-link {% if loop.first %}active{% endif %}" id="A{{ sample_name }}-tab" data-toggle="tab"
-                    href="#A{{ sample_name }}" role="tab" aria-controls="A{{ sample_name }}"
-                    aria-selected="{% if loop.first %}true{% else %}false{% endif %}">{{ sample_name }}</a>
-            </li>
-            {% endfor %}
-        </ul>
-        <div class="tab-content" id="sampleTabsContent">
-            {% for sample_name, sample_data in samples|items %}
-            <div class="tab-pane fade {% if loop.first %}show active{% endif %}" id="A{{ sample_name }}" role="tabpanel"
-                aria-labelledby="A{{ sample_name }}-tab">
-                <h3>{{ sample_name }}</h3>
-                <h4>Deletions</h4>
-                <ul>
-                    {% if not sample_data.deletion %}
-                    <p>No deletion</p>
-                    {% else %}
-                    {% for deletion in sample_data.deletion %}
-                    <li>{{ deletion }}</li>
-                    {% endfor %}
-                    {% endif %}
-                </ul>
-                <h4>Duplications</h4>
-                <ul>
-                    {% if not sample_data.duplication %}
-                    <p>No duplication</p>
-                    {% else %}
-                    {% for duplication in sample_data.duplication %}
-                    <li>{{ duplication }}</li>
-                    {% endfor %}
-                    {% endif %}
-                </ul>
-                <h4>Corresponding graph</h4>
-                <div class="scrollable">
-                    <img src='data:image/png;base64,{{ sample_data.graph }}' alt='graph'>
-                </div>
+    <div class="app-layout">
+        <nav class="sidebar" aria-label="Samples">
+            <div class="brand">
+                <h1 class="h4 mb-0">CNV Report</h1>
             </div>
-            {% endfor %}
-        </div>
+            <ul class="nav nav-pills flex-column" id="sampleTabs" role="tablist" aria-orientation="vertical">
+                {% for sample_name, sample_data in samples|items %}
+                <li class="nav-item">
+                    <a class="nav-link {% if loop.first %}active{% endif %}" id="A{{ sample_name }}-tab" data-toggle="tab"
+                        href="#A{{ sample_name }}" role="tab" aria-controls="A{{ sample_name }}"
+                        aria-selected="{% if loop.first %}true{% else %}false{% endif %}">{{ sample_name }}</a>
+                </li>
+                {% endfor %}
+            </ul>
+        </nav>
+
+        <main class="content">
+            <div class="tab-content" id="sampleTabsContent">
+                {% for sample_name, sample_data in samples|items %}
+                <div class="tab-pane fade {% if loop.first %}show active{% endif %}" id="A{{ sample_name }}" role="tabpanel"
+                    aria-labelledby="A{{ sample_name }}-tab">
+                    <div class="sample-header">
+                        <h2 class="h3 mb-0">{{ sample_name }}</h2>
+                        <div class="findings">
+                            <section>
+                                <h4>Deletions</h4>
+                                {% if not sample_data.deletion %}
+                                <p>No deletion</p>
+                                {% else %}
+                                <ul>
+                                    {% for deletion in sample_data.deletion %}
+                                    <li>{{ deletion }}</li>
+                                    {% endfor %}
+                                </ul>
+                                {% endif %}
+                            </section>
+                            <section>
+                                <h4>Duplications</h4>
+                                {% if not sample_data.duplication %}
+                                <p>No duplication</p>
+                                {% else %}
+                                <ul>
+                                    {% for duplication in sample_data.duplication %}
+                                    <li>{{ duplication }}</li>
+                                    {% endfor %}
+                                </ul>
+                                {% endif %}
+                            </section>
+                        </div>
+                    </div>
+                    <div class="plot">
+                        <img src='data:image/png;base64,{{ sample_data.graph }}' alt='graph for {{ sample_name }}'>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </main>
     </div>
 
     <script src="https://code.jquery.com/jquery-3.5.1.slim.min.js"></script>
@@ -67,4 +209,3 @@
 </body>
 
 </html>
-</li>
