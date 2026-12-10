@@ -28,8 +28,8 @@ pub struct NewRef {
     #[arg(required = true)]
     input_file: PathBuf,
 
-    /// .bed reference file to create
-    #[arg(long, default_value = ".")]
+    /// .bed reference file to create (or directory in which to create `reference.bed`)
+    #[arg(long, default_value = "reference.bed")]
     output_file: PathBuf,
 }
 
@@ -64,11 +64,38 @@ impl NewRef {
         if !args.design_bed.exists() {
             bail!("Design BED not found: {:?}", args.design_bed);
         }
-
-        if self.output_file.exists() {
-            bail!("Reference file already exists: {:?}", self.output_file);
+        if !self.input_file.exists() {
+            bail!("Input file not found: {:?}", self.input_file);
         }
-        generate_new_ref(conn, &self.output_file)?;
+
+        let output_path = if self.output_file.is_dir() {
+            self.output_file.join("reference.bed")
+        } else {
+            self.output_file.clone()
+        };
+        if output_path.exists() {
+            bail!("Reference file already exists: {:?}", output_path);
+        }
+
+        fs::create_dir_all(&args.workdir)?;
+
+        let bed_files: Vec<PathBuf> =
+            if self.input_file.extension().and_then(|s| s.to_str()) == Some("zip") {
+                let extracted_dir = args.workdir.join("extracted");
+                let beds = extract_amplicon_files_from_zip(&self.input_file, &extracted_dir)?;
+                if beds.is_empty() {
+                    bail!(
+                        "No <sample>/*.amplicon.cov.xls files found in archive: {:?}",
+                        self.input_file
+                    );
+                }
+                beds
+            } else {
+                vec![self.input_file.clone()]
+            };
+
+        prepare_normalize_table(&bed_files, &args.design_bed, &args.workdir, conn)?;
+        generate_new_ref(conn, &output_path)?;
 
         Ok(())
     }
